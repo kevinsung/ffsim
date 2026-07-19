@@ -17,6 +17,8 @@ from __future__ import annotations
 import numpy as np
 from numpy.typing import DTypeLike
 
+from ffsim._gpu import is_gpu_array
+
 _SUPPORTED_STATE_DTYPES = (np.dtype(np.complex64), np.dtype(np.complex128))
 
 
@@ -50,8 +52,11 @@ def as_complex_state_vector(vec: np.ndarray, *, copy: bool) -> np.ndarray:
     If ``copy`` is True, the returned array never shares memory with ``vec``.
     If ``copy`` is False, ``vec`` itself is returned when it already has a
     supported dtype.
+
+    A CuPy array stays on the device.
     """
-    vec = np.asarray(vec)
+    if not is_gpu_array(vec):
+        vec = np.asarray(vec)
     return vec.astype(complex_state_dtype(vec.dtype), copy=copy)
 
 

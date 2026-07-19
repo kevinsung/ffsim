@@ -21,8 +21,46 @@ import numpy as np
 
 from ffsim._cistring import gen_occslst
 from ffsim._dtype import as_complex_state_vector, as_double_precision
+from ffsim._gpu import is_gpu_array
 from ffsim._lib import apply_num_op_sum_evolution_in_place
-from ffsim.gates.orbital_rotation import apply_orbital_rotation
+from ffsim.gates.orbital_rotation import _ascontiguousarray, apply_orbital_rotation
+
+
+def _apply_num_op_sum_evolution_in_place(
+    vec: np.ndarray, phases: np.ndarray, norb: int, nocc: int, axis: int = 0
+) -> None:
+    """Apply time evolution by a sum of number operators in-place.
+
+    Args:
+        vec: The state vector, as a two-dimensional array.
+        phases: The phase associated with each orbital.
+        norb: The number of spatial orbitals.
+        nocc: The number of occupied orbitals of the spin sector.
+        axis: The axis of ``vec`` holding the determinants of the spin sector.
+    """
+    if is_gpu_array(vec):
+        import cupy  # type: ignore
+
+        from ffsim._gpu._cistring import occslst
+        from ffsim._gpu.gates import num_op_sum as gpu_num_op_sum
+
+        if phases.shape != (norb,):
+            raise ValueError(
+                f"Expected phases to have shape ({norb},), got {phases.shape}."
+            )
+        # the CUDA kernel indexes either axis, so no transpose is needed
+        gpu_num_op_sum.apply_num_op_sum_evolution_in_place(
+            vec,
+            cupy.asarray(phases, dtype=np.complex128, order="C"),
+            occupations=occslst(norb, nocc),
+            axis=axis,
+        )
+    else:
+        if axis:
+            # copy transposed vector to align memory layout
+            vec = vec.T
+        occupations = gen_occslst(range(norb), nocc)
+        apply_num_op_sum_evolution_in_place(vec, phases, occupations=occupations)
 
 
 def _conjugate_orbital_rotation(
@@ -153,7 +191,6 @@ def _apply_num_op_sum_evolution_spinless(
     orbital_rotation: np.ndarray | None,
 ) -> np.ndarray:
     phases = np.exp(-1j * time * as_double_precision(coeffs))
-    occupations = gen_occslst(range(norb), nelec)
     if orbital_rotation is not None:
         vec = apply_orbital_rotation(
             vec,
@@ -163,7 +200,10 @@ def _apply_num_op_sum_evolution_spinless(
             copy=False,
         )
     vec = vec.reshape((-1, 1))
-    apply_num_op_sum_evolution_in_place(vec, phases, occupations=occupations)
+    if is_gpu_array(vec):
+        # the CUDA kernel indexes the vector as a contiguous 2D array
+        vec = _ascontiguousarray(vec)
+    _apply_num_op_sum_evolution_in_place(vec, phases, norb, nelec)
     vec = vec.reshape(-1)
     if orbital_rotation is not None:
         vec = apply_orbital_rotation(
@@ -188,8 +228,6 @@ def _apply_num_op_sum_evolution_spinful(
     n_alpha, n_beta = nelec
     dim_a = math.comb(norb, n_alpha)
     dim_b = math.comb(norb, n_beta)
-    occupations_a = gen_occslst(range(norb), n_alpha)
-    occupations_b = gen_occslst(range(norb), n_beta)
 
     if orbital_rotation is not None:
         vec = apply_orbital_rotation(
@@ -201,14 +239,15 @@ def _apply_num_op_sum_evolution_spinful(
         )
 
     vec = vec.reshape((dim_a, dim_b))
+    if is_gpu_array(vec):
+        # the CUDA kernels index the vector as a contiguous 2D array
+        vec = _ascontiguousarray(vec)
     if phases_a is not None:
         # apply alpha
-        apply_num_op_sum_evolution_in_place(vec, phases_a, occupations=occupations_a)
+        _apply_num_op_sum_evolution_in_place(vec, phases_a, norb, n_alpha)
     if phases_b is not None:
         # apply beta
-        vec = vec.T
-        apply_num_op_sum_evolution_in_place(vec, phases_b, occupations=occupations_b)
-        vec = vec.T
+        _apply_num_op_sum_evolution_in_place(vec, phases_b, norb, n_beta, axis=1)
     vec = vec.reshape(-1)
 
     if orbital_rotation is not None:

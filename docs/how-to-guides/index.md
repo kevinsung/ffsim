@@ -6,6 +6,7 @@
 sample-from-state-vectors
 compute-expectation-values
 save-and-load-objects
+gpu-simulation
 simulate-vqe
 simulate-trotter-mol-ham
 simulate-trotter-hubbard
