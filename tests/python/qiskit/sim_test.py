@@ -53,8 +53,40 @@ from qiskit.circuit.library import (
 from qiskit.quantum_info import Statevector
 
 import ffsim
+from ffsim import protocols
 
 RNG = np.random.default_rng(26315741277058578238401729559131932765)
+
+
+@pytest.mark.parametrize("dtype, atol", [(np.complex128, 1e-12), (np.complex64, 1e-5)])
+def test_final_state_vector_dtype(dtype, atol, monkeypatch: pytest.MonkeyPatch):
+    """final_state_vector simulates the circuit in the requested precision."""
+    norb, nelec = 5, (3, 2)
+    ucj_op = ffsim.random.random_ucj_op_spin_balanced(
+        norb, n_reps=2, with_final_orbital_rotation=True, seed=RNG
+    )
+    qubits = QuantumRegister(2 * norb)
+    circuit = QuantumCircuit(qubits)
+    circuit.append(ffsim.qiskit.PrepareHartreeFockJW(norb, nelec), qubits)
+    circuit.append(ffsim.qiskit.UCJOpSpinBalancedJW(ucj_op), qubits)
+    expected = ffsim.apply_unitary(
+        ffsim.hartree_fock_state(norb, nelec), ucj_op, norb, nelec
+    )
+    input_dtypes = []
+    original_apply_unitary = protocols.apply_unitary
+
+    def check_evolution_dtype(vec, obj, norb, nelec, copy=True):
+        input_dtypes.append(vec.dtype)
+        assert vec.dtype == dtype
+        result = original_apply_unitary(vec, obj, norb, nelec, copy=copy)
+        assert result.dtype == dtype
+        return result
+
+    monkeypatch.setattr(protocols, "apply_unitary", check_evolution_dtype)
+    result = ffsim.qiskit.final_state_vector(circuit, dtype=dtype)
+    assert input_dtypes
+    assert result.vec.dtype == dtype
+    np.testing.assert_allclose(result.vec, expected, rtol=0, atol=atol)
 
 
 def _brickwork(norb: int, n_layers: int):
